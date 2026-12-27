@@ -1740,7 +1740,7 @@ const url = process.env.GITHUB_RUN_ID ? `${process.env.GITHUB_SERVER_URL}/${proc
 async function main() {
 	ol("clone", "-q", "--single-branch", REMOTE, book);
 	for (let attempt = 1;; attempt++) {
-		if (attempt > 6) throw new Error("网页上的修改很频繁，这次没有完成，稍后会自动重试");
+		if (attempt > 9) throw new Error("网页上的修改很频繁，这次没有完成，稍后会自动重试");
 		if (attempt > 1) {
 			await pause(1500 * attempt);
 			ol("fetch", "-q", "origin");
@@ -1808,6 +1808,8 @@ async function main() {
 		};
 		totals.pushed = sent.reduce((n, c) => n + c.items.length, 0);
 		await finish("ok", sent.flatMap((c) => c.items));
+		const left = new Ledger(read).pending();
+		if (left.pending && left.newest >= now && attempt < 7) continue;
 		return;
 	}
 }
