@@ -419,6 +419,57 @@ function protectedTokens(s) {
 	}
 	return out;
 }
+// src/core/extra.ts
+const EXTRA = {
+	0: {
+		file: "chapters/preface.tex",
+		name: "前言",
+		intro: "题词"
+	},
+	21: {
+		file: "main.tex",
+		name: "书名与各部分标题",
+		intro: "书名与各部分标题"
+	},
+	22: {
+		file: "terminology.tex",
+		name: "译名对照表",
+		intro: "说明"
+	}
+};
+const pad2 = (n) => String(n).padStart(2, "0");
+const chapterFile = (ch) => EXTRA[ch]?.file ?? `chapters/ch${pad2(ch)}.tex`;
+/** “第 6 章”或“前言”。 */
+const chNo = (ch) => EXTRA[ch]?.name ?? `第 ${ch} 章`;
+/** 译名对照表按首字母分组，每组几十到一百多条，便于在手机上分批审校。 */
+const GROUPS = {
+	数学术语: [
+		"AB",
+		"C",
+		"D",
+		"EFG",
+		"HIJK",
+		"LM",
+		"NOP",
+		"QR",
+		"S",
+		"TUVWXYZ"
+	],
+	经济术语: [
+		"ABC",
+		"DEFGH",
+		"IJKL",
+		"MNO",
+		"PQR",
+		"STUVWXYZ"
+	]
+};
+function groupOf(section, letter) {
+	const g = GROUPS[section];
+	if (!g) return section;
+	const s = g.find((x) => x.includes(letter || "A")) ?? g[g.length - 1];
+	return `${section} ${s.length > 1 ? `${s[0]}–${s[s.length - 1]}` : s}`;
+}
 // src/core/segment.ts
 const CONTAINERS = /* @__PURE__ */ new Set([
 	"example",
@@ -460,17 +511,100 @@ const TABLES = /* @__PURE__ */ new Set([
 	"longtable"
 ]);
 const HEADINGS = {
+	part: "subsection",
 	chapter: "chapter",
 	section: "section",
 	subsection: "subsection",
 	subsubsection: "subsection",
 	paragraph: "subsection"
 };
-const DECL = /^(?:\\(?:itshape|upshape|bfseries|par|medskip|smallskip|bigskip|raggedleft|raggedright|centering|noindent|small|footnotesize|normalsize)(?![a-zA-Z])|\\vspace\*?\{[^}]*\}|\{\}|%[^\n]*(?:\n|$)|\s)+/;
-function segment(src, chapter = 0) {
+const DECL = /^(?:\\(?:itshape|upshape|bfseries|par|medskip|smallskip|bigskip|raggedleft|raggedright|centering|noindent|small|footnotesize|normalsize)(?![a-zA-Z])|\\vspace\*?\{[^}]*\}|\\addcontentsline(?:\{[^}]*\}){3}|\{\}|%[^\n]*(?:\n|$)|\s)+/;
+function segment(src, chapter = -1) {
+	return EXTRA[chapter] && /^\s*(?:%[^\n]*\n\s*)*\\documentclass/.test(src) ? whole(src, chapter) : body(src, chapter);
+}
+/** 自带导言区的文件：main.tex 只取书名、各部分标题和正文说明；terminology.tex 再把长表拆成逐条的译名。其余全部是胶水。 */
+function whole(src, chapter) {
+	const out = [], hide = (s) => s.replace(/[^\n]/g, " "), at = src.indexOf("\\begin{document}"), sec = `${chapter}.0`;
+	const t = /\\title\{/.exec(src.slice(0, Math.max(0, at)));
+	if (t) {
+		const s = t.index + t[0].length, e = matchBrace(src, s - 1) - 1;
+		let k = 0;
+		for (const m of src.slice(s, e).matchAll(/((?:\\\\(?:\[[^\]]*\])?|\\[a-zA-Z]+\s*|\s)*)((?:(?!\\\\)[^])+)/g)) {
+			const a = s + m.index + m[1].length, x = m[2].trimEnd();
+			if (x) out.push({
+				kind: k ? "subsection" : "chapter",
+				start: a,
+				end: a + x.length,
+				text: x,
+				section: sec,
+				path: [{
+					i: 0,
+					t: k++ ? "subsection" : "chapter"
+				}]
+			});
+		}
+	}
+	let doc = hide(src.slice(0, at + 16)) + src.slice(at + 16).replace(/\\end\{document\}[^]*$|\\(?:frontmatter|mainmatter|backmatter|maketitle|tableofcontents|clearpage|newpage)(?![a-zA-Z])|\\IfFileExists\{[^}]*\}\{(?:[^{}]|\{[^}]*\})*\}\{[^}]*\}|\\(?:input|include)\{[^}]*\}/g, hide);
+	if (chapter !== 22) return [...out, ...body(doc, chapter)];
+	const terms = [], order = [], group = (n) => {
+		let i = order.indexOf(n);
+		if (i < 0) i = order.push(n) - 1;
+		return i + 1;
+	};
+	doc = doc.replace(/\\begin\{longtable\}[^]*?\\end\{longtable\}/g, (tab, p) => {
+		const name = [...doc.slice(0, p).matchAll(/\\section\{([^}]*)\}/g)].pop()?.[1] ?? "";
+		let letter = "", q = tab.lastIndexOf("\\endfoot");
+		q = q < 0 ? 0 : q + 8;
+		for (const row of tab.slice(q).matchAll(/((?:\\\\|[^\\]|\\[^\\])*?)\\\\\*?(?:\[[^\]]*\])?(?=\s*(?:\n|$))/g)) {
+			const r = row[1], head = /\\multicolumn.*\\textbf\{([^}]*)\}/.exec(r);
+			if (head) {
+				letter = head[1];
+				continue;
+			}
+			const cut = [...r.matchAll(/\\&|&/g)].filter((m) => m[0] === "&").map((m) => m.index);
+			if (cut.length < 1) continue;
+			const en = r.slice(0, cut[0]).trim(), raw = r.slice(cut[0] + 1, cut[1] ?? r.length), zh = raw.trim();
+			if (!zh) continue;
+			const a = p + q + row.index + cut[0] + 1 + (raw.length - raw.trimStart().length), g = groupOf(name, letter), i = group(g);
+			terms.push({
+				kind: "term",
+				start: a,
+				end: a + zh.length,
+				text: zh,
+				section: `${chapter}.${i}`,
+				path: [{
+					i,
+					t: "group",
+					name: g
+				}, {
+					i: 0,
+					t: "term",
+					name: en,
+					n: cut[1] === void 0 ? "" : r.slice(cut[1] + 1).trim()
+				}]
+			});
+		}
+		return hide(tab);
+	});
+	const rest = body(doc, chapter).map((b) => b.path[0]?.t !== "section" ? b : {
+		...b,
+		kind: "subsection",
+		section: terms.find((t) => t.start > b.start)?.section ?? sec,
+		path: [{
+			i: 0,
+			t: "group",
+			name: terms.find((t) => t.start > b.start)?.path[0].name
+		}, {
+			i: b.path[0].i,
+			t: "subsection"
+		}]
+	});
+	return [...out, ...[...rest, ...terms].sort((a, b) => a.start - b.start)];
+}
+function body(src, chapter) {
 	const out = [];
 	const stack = [];
-	let ctxNo = 0, sec = 0, sub = 0, section = `${chapter}.0`;
+	let ctxNo = 0, sec = 0, sub = 0, parts = 0, section = `${chapter}.0`;
 	let start = -1, end = -1, sawDisplay = false;
 	let i = 0;
 	const n = src.length;
@@ -540,13 +674,13 @@ function segment(src, chapter = 0) {
 				let b = i + w[0].length;
 				if (src[b] === "[") b = matchBrace(src, b);
 				const e = matchBrace(src, b);
-				if (cmd === "section" && !w[2]) {
+				if (cmd === "section" && (!w[2] || chapter === 0)) {
 					sec++;
 					sub = 0;
 					section = `${chapter}.${sec}`;
 				}
 				if (cmd === "subsection" && !w[2]) sub++;
-				const no = w[2] ? void 0 : cmd === "chapter" ? String(chapter) : cmd === "section" ? section : cmd === "subsection" ? `${section}.${sub}` : void 0;
+				const no = w[2] || chapter === 22 ? void 0 : cmd === "part" ? `第${"一二三四五六七八九"[parts++]}部分` : cmd === "chapter" ? String(chapter) : cmd === "section" ? section : cmd === "subsection" ? `${section}.${sub}` : void 0;
 				stack.push({
 					i: ++ctxNo,
 					t: cmd,
@@ -1016,6 +1150,7 @@ function validateEdit(oldText, newText, kind) {
 				const g = segment(newText);
 				if (g.length !== 1 || g[0].start !== 0 || g[0].end !== newText.length || g[0].kind !== "para") r.errors.push("一个段落里不能再分段，也不能加入标题、列表等结构");
 			} else if (/\n\s*\n/.test(newText)) r.errors.push("标题中不能换段");
+			if (kind === "term" && /\n|\\\\|&/.test(newText.replace(/\\&/g, ""))) r.errors.push("译名只能写在一行里，不能包含换行或 &");
 		}
 	}
 	const inside = (t) => kind === "table" && parseTable(t) ? parseTable(t).rows.flat().flatMap((c) => protectedTokens(t.slice(c.s, c.e))) : protectedTokens(t);
@@ -1176,7 +1311,7 @@ function apply(chapter, file, pl, out) {
 		}
 		return r + src.slice(at);
 	};
-	if (again.length !== pl.segs.length || glue(text, again) !== glue(file, pl.segs) || again.some((s, i) => s.text !== (want.get(i) ?? pl.segs[i].text))) throw new Error(`第 ${chapter} 章写回复核未通过，已放弃本次写回`);
+	if (again.length !== pl.segs.length || glue(text, again) !== glue(file, pl.segs) || again.some((s, i) => s.text !== (want.get(i) ?? pl.segs[i].text))) throw new Error(`${chNo(chapter)}写回复核未通过，已放弃本次写回`);
 	return {
 		text,
 		done: ok.map(({ id, text }) => ({
@@ -1186,9 +1321,6 @@ function apply(chapter, file, pl, out) {
 		rejected
 	};
 }
-// src/core/content.ts
-const pad2 = (n) => String(n).padStart(2, "0");
-const chapterFile = (ch) => `chapters/ch${pad2(ch)}.tex`;
 // src/core/review.ts
 /** 某人的审校对当前文本是否仍然有效。 */
 const markState = (m, hash) => m.status === "reviewed" && m.hash !== hash ? "stale" : m.status;
@@ -1326,8 +1458,10 @@ var Ledger = class {
 	block(id) {
 		const x = this.at(id), r = this.row(id);
 		if (!x || !r) return;
+		const term = x.item.kind === "term" ? x.item.path.find((p) => p.t === "term")?.name : "";
 		return {
 			...x.item,
+			en: x.item.en || term || "",
 			chapter: chapterOf(id),
 			ord: x.ord,
 			zh: r.zh,
@@ -1588,7 +1722,7 @@ var Ledger = class {
 			let x = secs.get(i.section);
 			if (!x) secs.set(i.section, x = {
 				id: i.section,
-				title: "本章引言",
+				title: i.path.find((p) => p.t === "group")?.name ?? EXTRA[ch]?.intro ?? "本章引言",
 				en: "",
 				counts: {}
 			});
@@ -1761,7 +1895,7 @@ async function main() {
 			todo.push(ch);
 			const author = lastAuthor(ch, st.files[ch]?.commit), k = known(l, ch), stamp = now.toString(36), p = plan(ch, k, raw.replace(/\r\n/g, "\n"), (n) => `ch${pad2(ch)}-x${stamp}${n}`);
 			if (p.layout) {
-				if (p.layout.deleted.length > Math.max(20, k.length * .3)) throw new Error(`第 ${ch} 章有 ${p.layout.deleted.length} 段在 Overleaf 上消失，已暂停同步，请检查 ${chapterFile(ch)}`);
+				if (p.layout.deleted.length > Math.max(20, k.length * .3)) throw new Error(`${chNo(ch)}有 ${p.layout.deleted.length} 段在 Overleaf 上消失，已暂停同步，请检查 ${chapterFile(ch)}`);
 				const at = new Map([...p.layout.blocks, ...p.layout.inserted].map((b) => [b.id, b])), fix = (b) => ({
 					...b,
 					path: JSON.parse(b.path)
@@ -1793,7 +1927,7 @@ async function main() {
 			const by = /* @__PURE__ */ new Map();
 			for (const c of sent) for (const i of c.items) by.set(i.by || "平台", (by.get(i.by || "平台") || 0) + 1);
 			ol("add", ...sent.map((c) => chapterFile(c.ch)));
-			ol("commit", "-q", "-m", `审校平台：${sent.map((c) => `第 ${c.ch} 章 ${c.items.length} 段`).join("，")}（${[...by].map(([n, k]) => `${n} ${k}`).join("，")}）`);
+			ol("commit", "-q", "-m", `审校平台：${sent.map((c) => `${chNo(c.ch)} ${c.items.length} 段`).join("，")}（${[...by].map(([n, k]) => `${n} ${k}`).join("，")}）`);
 			try {
 				ol("push", "-q", "origin", "HEAD");
 			} catch (e) {
