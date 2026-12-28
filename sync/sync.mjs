@@ -424,17 +424,20 @@ const EXTRA = {
 	0: {
 		file: "chapters/preface.tex",
 		name: "前言",
-		intro: "题词"
+		intro: "题词",
+		slug: "preface"
 	},
 	21: {
 		file: "main.tex",
 		name: "书名与各部分标题",
-		intro: "书名与各部分标题"
+		intro: "书名与各部分标题",
+		slug: "titles"
 	},
 	22: {
 		file: "terminology.tex",
 		name: "译名对照表",
-		intro: "说明"
+		intro: "说明",
+		slug: "terms"
 	}
 };
 const pad2 = (n) => String(n).padStart(2, "0");
