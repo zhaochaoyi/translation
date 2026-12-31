@@ -521,7 +521,11 @@ const HEADINGS = {
 	subsubsection: "subsection",
 	paragraph: "subsection"
 };
-const DECL = /^(?:\\(?:itshape|upshape|bfseries|par|medskip|smallskip|bigskip|raggedleft|raggedright|centering|noindent|small|footnotesize|normalsize)(?![a-zA-Z])|\\vspace\*?\{[^}]*\}|\\addcontentsline(?:\{[^}]*\}){3}|\{\}|%[^\n]*(?:\n|$)|\s)+/;
+const BLANK = "% 此处无需译文";
+const isBlank = /^%[ \t]*此处无需译文[^\n]*$/, LEAD = /^%[ \t]*此处无需译文[^\n]*\s*/;
+/** 译文写进源文件的样子。joined：与上一段之间只隔着空白。 */
+const toSource = (text, joined) => !text ? BLANK : joined && /^\\(?:\[|begin\{)/.test(text) ? `${BLANK}\n${text}` : text;
+const DECL = /^(?:\\(?:itshape|upshape|bfseries|par|medskip|smallskip|bigskip|raggedleft|raggedright|centering|noindent|small|footnotesize|normalsize)(?![a-zA-Z])|\\vspace\*?\{[^}]*\}|\\addcontentsline(?:\{[^}]*\}){3}|\{\}|%(?![ \t]*此处无需译文)[^\n]*(?:\n|$)|\s)+/;
 function segment(src, chapter = -1) {
 	return EXTRA[chapter] && /^\s*(?:%[^\n]*\n\s*)*\\documentclass/.test(src) ? whole(src, chapter) : body(src, chapter);
 }
@@ -618,7 +622,7 @@ function body(src, chapter) {
 			kind,
 			start: s,
 			end: e,
-			text: src.slice(s, e),
+			text: src.slice(s, e).replace(LEAD, ""),
 			section,
 			path: stack.map((c) => ({ ...c }))
 		});
@@ -638,7 +642,14 @@ function body(src, chapter) {
 		const c = src[i];
 		if (c === "%") {
 			const nl = src.indexOf("\n", i), e = nl < 0 ? n : nl;
-			if (start < 0) {
+			if (isBlank.test(src.slice(i, e))) {
+				flush();
+				start = i;
+				end = i = e;
+				sawDisplay = true;
+				continue;
+			}
+			if (start < 0 || isBlank.test(src.slice(start, end))) {
 				i = e;
 				continue;
 			}
@@ -977,7 +988,7 @@ function merge3(base, ours, theirs) {
 		b = eb;
 	}
 	return {
-		clean,
+		clean: clean && !!(text || !ours || !theirs),
 		text
 	};
 }
@@ -1000,7 +1011,7 @@ function similarity(a, b) {
 }
 /** 返回 cur 中每个段落对应的 base 下标（-1 表示新增）。 */
 function alignBlocks(base, cur) {
-	const key = (u) => u.kind + "\0" + u.text, map = new Array(cur.length).fill(-1);
+	const key = (u, i, l) => u.text ? u.kind + "\0" + u.text : (l === base ? "" : "") + i, map = new Array(cur.length).fill(-1);
 	const anchors = lcs(base.map(key), cur.map(key));
 	let i = 0, j = 0;
 	for (const [x, y] of [...anchors, [base.length, cur.length]]) {
@@ -1135,10 +1146,12 @@ function validateEdit(oldText, newText, kind) {
 		missing: [],
 		added: []
 	};
-	if (!newText.trim()) {
+	const none = !newText.trim();
+	if (none && kind !== "para") {
 		r.errors.push("译文不能为空");
 		return r;
 	}
+	if (none && oldText.trim()) r.blank = true;
 	if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u200b\ufeff]/.test(newText)) r.errors.push("含有不可见的控制字符");
 	if (kind === "table") {
 		if (!parseTable(newText) || tableSkeleton(oldText) !== tableSkeleton(newText)) r.errors.push("表格的行列结构发生了变化");
@@ -1151,7 +1164,7 @@ function validateEdit(oldText, newText, kind) {
 		if (!r.errors.length) {
 			if (kind === "para") {
 				const g = segment(newText);
-				if (g.length !== 1 || g[0].start !== 0 || g[0].end !== newText.length || g[0].kind !== "para") r.errors.push("一个段落里不能再分段，也不能加入标题、列表等结构");
+				if (!none && (g.length !== 1 || g[0].start !== 0 || g[0].end !== newText.length || g[0].kind !== "para")) r.errors.push("一个段落里不能再分段，也不能加入标题、列表等结构");
 			} else if (/\n\s*\n/.test(newText)) r.errors.push("标题中不能换段");
 			if (kind === "term" && /\n|\\\\|&/.test(newText.replace(/\\&/g, ""))) r.errors.push("译名只能写在一行里，不能包含换行或 &");
 		}
@@ -1278,7 +1291,7 @@ function plan(chapter, known, file, newId) {
 	};
 	return p;
 }
-/** 写回并复核：除目标段落外，其余字节、段落数量和结构都不能变化。不合格的段落会被剔除并报告。 */
+/** 写回并复核：除目标段落外，其余字节、段落数量和结构都不能变化。不合格的段落会被剔除并报告，不连累同章的其他修改。 */
 function apply(chapter, file, pl, out) {
 	const rejected = [], ok = [];
 	for (const o of out) {
@@ -1300,12 +1313,12 @@ function apply(chapter, file, pl, out) {
 			...o
 		});
 	}
-	const text = splice(file, ok.map((o) => ({
+	const joined = (i) => i > 0 && pl.segs[i - 1].kind === "para" && !file.slice(pl.segs[i - 1].end, pl.segs[i].start).trim();
+	const write = (xs) => splice(file, xs.map((o) => ({
 		start: pl.segs[o.i].start,
 		end: pl.segs[o.i].end,
-		text: o.text
+		text: toSource(o.text, joined(o.i))
 	})));
-	const again = segment(text, chapter), want = new Map(ok.map((o) => [o.i, o.text]));
 	const glue = (src, g) => {
 		let r = "", at = 0;
 		for (const s of g) {
@@ -1314,10 +1327,22 @@ function apply(chapter, file, pl, out) {
 		}
 		return r + src.slice(at);
 	};
-	if (again.length !== pl.segs.length || glue(text, again) !== glue(file, pl.segs) || again.some((s, i) => s.text !== (want.get(i) ?? pl.segs[i].text))) throw new Error(`${chNo(chapter)}写回复核未通过，已放弃本次写回`);
+	const intact = (xs) => {
+		const text = write(xs), again = segment(text, chapter), want = new Map(xs.map((o) => [o.i, o.text]));
+		return again.length === pl.segs.length && glue(text, again) === glue(file, pl.segs) && again.every((s, i) => s.text === (want.get(i) ?? pl.segs[i].text));
+	};
+	let use = ok;
+	if (!intact(ok)) {
+		use = [];
+		for (const o of ok) if (intact([...use, o])) use.push(o);
+		else rejected.push({
+			id: o.id,
+			why: "写回后会打乱前后段落的划分"
+		});
+	}
 	return {
-		text,
-		done: ok.map(({ id, text }) => ({
+		text: write(use),
+		done: use.map(({ id, text }) => ({
 			id,
 			text
 		})),
@@ -1532,7 +1557,7 @@ var Ledger = class {
 		if (op.type !== "edit") return bad(["未知操作"]);
 		let text = tidy(op.text), merged = false;
 		const kind = x.item.kind, check = validateEdit(r.rev === op.base_rev ? r.zh : op.base_text, text, kind);
-		if (check.errors.length || check.missing.length && !op.ack) return bad(check.errors.length ? check.errors : ["有公式或引用被删除，需要确认"]);
+		if (check.errors.length || (check.missing.length || check.blank) && !op.ack) return bad(check.errors.length ? check.errors : [check.blank ? "译文被清空，需要确认" : "有公式或引用被删除，需要确认"]);
 		if (r.rev !== op.base_rev && r.zh !== op.base_text) {
 			const m = merge3(op.base_text, text, r.zh);
 			if (!m.clean || validateEdit(r.zh, m.text, kind).errors.length) return {
